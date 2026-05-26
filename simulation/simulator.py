@@ -19,7 +19,7 @@ from dataclasses import dataclass, field
 import time as time_module
 import warnings
 
-from config.default_parameters import SystemParameters
+from config.parameters import SystemParameters
 from inputs.motion_profiles import MotionProfile
 from core.rigid_body import RigidBody
 from core.kinematics import (
@@ -448,7 +448,7 @@ def run_simulation_with_defaults(
         Simulation results
     """
     if parameters is None:
-        from config.default_parameters import get_default_parameters
+        from config.parameters import get_default_parameters
         parameters = get_default_parameters()
     
     if motion_profile is None:

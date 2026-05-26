@@ -1,0 +1,130 @@
+# mission.toml — all simulation inputs in one place
+# Run:  python main.py --mission inputs/mission.toml
+#
+# Units: kg, m, rad, rad/s, rad/s², s  (use a calculator for deg→rad: deg * π/180)
+#
+# Each body (payload, inner, middle, outer) can be defined two ways:
+#
+#   1. Point masses — list individual components; solver computes mass, CoG,
+#      and inertia tensor automatically via the parallel-axis theorem.
+#
+#        [[body.point_masses]]
+#        mass     = <kg>
+#        position = [x, y, z]   # m, in the body's local frame
+#
+#   2. Scalar — supply the already-reduced properties directly.
+#
+#        [body]
+#        mass    = <kg>
+#        cg      = [x, y, z]
+#        inertia = [Ixx, Iyy, Izz]          # diagonal (off-diag = 0)
+#                  OR [[r1],[r2],[r3]]        # full 3×3
+
+
+# ── PAYLOAD ───────────────────────────────────────────────────────────────────
+[[payload.point_masses]]
+mass     = 100.0
+position = [0.0, 0.0,  0.8]  # m
+
+[[payload.point_masses]]
+mass     = 70.0
+position = [0.1, 0.2,  0.5]
+
+[[payload.point_masses]]
+mass     = 560.0
+position = [0.4, 0.0,  0.0]
+
+
+# ── INNER RING ────────────────────────────────────────────────────────────────
+[inner]
+mass    = 300.0
+cg      = [0.0,  0.0, 0.05]
+inertia = [112.0, 112.0, 56.0]
+
+
+# ── MIDDLE RING ───────────────────────────────────────────────────────────────
+[middle]
+mass    = 500.0
+cg      = [0.05, 0.0, 0.0]
+inertia = [225.0, 225.0, 112.0]
+
+
+# ── OUTER RING ────────────────────────────────────────────────────────────────
+[outer]
+mass    = 800.0
+cg      = [0.0,  0.0, 0.05]
+inertia = [400.0, 400.0, 200.0]
+
+
+# ── AXIS OFFSETS [m]  (vector from each axis origin to the next) ──────────────
+[axis_offsets]
+a1_to_a2      = [0.0, 0.0, 0.6]
+a2_to_a3      = [0.0, 0.5, 0.0]
+a3_to_payload = [0.0, 0.0, 0.2]
+
+
+# ── MOTION LIMITS ─────────────────────────────────────────────────────────────
+[limits]
+omega_max  = 2.094    # rad/s  (120 °/s)
+alpha_max  = 0.262    # rad/s² (15 °/s²)
+alpha_stop = 100.0    # rad/s² emergency stop
+theta_max  = 6.2832   # rad    (360°, continuous)
+
+
+# ── SIMULATION ────────────────────────────────────────────────────────────────
+[simulation]
+dt = 0.001   # s  time step
+
+
+# ── INITIAL CONDITIONS ────────────────────────────────────────────────────────
+[initial]
+theta = [0.0, 0.0, 0.0]   # rad   [axis1, axis2, axis3]
+omega = [0.0, 0.0, 0.0]   # rad/s [axis1, axis2, axis3]
+
+
+# ── MOTION SCHEDULE ───────────────────────────────────────────────────────────
+# Each [[schedule.axisN]] block is one segment; they play back in order.
+# Position continuity across boundaries is automatic.
+# All three axes must have equal total duration — pad with type = "hold".
+#
+# Segment types and their parameters:
+#
+#   sinusoidal    amplitude (rad)   frequency (Hz)   phase (rad, optional)
+#   trapezoidal   total_angle (rad) max_velocity (rad/s)  acceleration (rad/s²)
+#   polynomial    waypoints = [[t1,θ1],[t2,θ2],...]  (times & angles relative to segment start)
+#                 omega_start, omega_end, alpha_start, alpha_end  (rad/s or rad/s², optional)
+#   hold          (no extra fields)
+#   ramp          omega (rad/s)
+# ─────────────────────────────────────────────────────────────────────────────
+
+# Axis 1 — sinusoidal sweep then trapezoidal slew
+# Limits: omega_max = 2.094 rad/s, alpha_max = 0.262 rad/s²
+# Sinusoidal peak alpha = amplitude × (2πf)² — keep below alpha_max
+[[schedule.axis1]]
+duration  = 4.0
+type      = "sinusoidal"
+amplitude = 0.3    # rad   → peak alpha ≈ 0.076 rad/s² ✓
+frequency = 0.08   # Hz
+
+[[schedule.axis1]]
+duration     = 6.0
+type         = "trapezoidal"
+total_angle  = 1.5708   # rad  (≈ 90°)
+max_velocity = 0.5      # rad/s
+acceleration = 0.2      # rad/s²
+
+# Axis 2
+[[schedule.axis2]]
+duration  = 10.0
+type      = "sinusoidal"
+amplitude = 0.2     # rad   → peak alpha ≈ 0.079 rad/s² ✓
+frequency = 0.10    # Hz
+phase     = 0.7854  # rad  (≈ 45°)
+
+# Axis 3
+[[schedule.axis3]]
+duration  = 10.0
+type      = "sinusoidal"
+amplitude = 0.25    # rad   → peak alpha ≈ 0.048 rad/s² ✓
+frequency = 0.07    # Hz
+phase     = 1.5708  # rad  (≈ 90°)

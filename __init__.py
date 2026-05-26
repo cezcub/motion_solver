@@ -37,7 +37,7 @@ from . import analysis
 from . import outputs
 
 # Convenience imports for common use cases
-from .config.default_parameters import SystemParameters, create_default_system_parameters
+from .config.parameters import SystemParameters, create_default_system_parameters
 from .inputs.motion_profiles import MotionProfile, generate_sinusoidal_motion, create_combined_motion_profile
 from .simulation.simulator import Simulator, SimulationResults
 from .main import main as run_simulation_pipeline

@@ -19,7 +19,7 @@ from concurrent.futures import ProcessPoolExecutor, as_completed
 import warnings
 
 from simulation.simulator import Simulator, SimulationResults
-from config.default_parameters import SystemParameters
+from config.parameters import SystemParameters
 from inputs.motion_profiles import MotionProfile
 
 

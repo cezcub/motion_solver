@@ -8,10 +8,155 @@ All angles are in radians, angular velocities in rad/s, and angular acceleration
 """
 
 import numpy as np
-from typing import Dict, List, Tuple, Optional
+from typing import Any, Dict, List, Tuple, Optional
 from dataclasses import dataclass, field
 import warnings
 
+
+# ---------------------------------------------------------------------------
+# Segmented / scheduled input system
+# ---------------------------------------------------------------------------
+
+@dataclass
+class MotionSegment:
+    """
+    A single time-bounded segment of motion for one axis.
+
+    Positional motion is always *relative* to the position inherited from
+    the previous segment (position continuity is enforced automatically).
+    Velocity continuity at boundaries is the caller's responsibility — add
+    short polynomial blend segments if smooth handoffs are required.
+
+    Parameters
+    ----------
+    duration : float
+        Length of the segment in seconds (must be > 0).
+    motion_type : str
+        One of ``'sinusoidal'``, ``'trapezoidal'``, ``'polynomial'``,
+        ``'hold'``, or ``'ramp'``.
+    params : dict
+        Type-specific keyword arguments:
+
+        * **sinusoidal** — ``amplitude`` (rad), ``frequency`` (Hz),
+          optional ``phase`` (rad, default 0).  The axis oscillates around
+          its inherited start position.
+        * **trapezoidal** — ``total_angle`` (rad), ``max_velocity``
+          (rad/s), ``acceleration`` (rad/s²).  Net displacement equals
+          ``total_angle``.
+        * **polynomial** — ``waypoints`` (list of *(t_rel, theta_rel)*
+          pairs), optional ``boundary_conditions`` dict.
+        * **hold** — no params needed; axis stays at current position.
+        * **ramp** — ``omega`` (rad/s); axis moves at constant angular
+          velocity for the segment duration.
+    """
+
+    duration: float
+    motion_type: str
+    params: Dict[str, Any] = field(default_factory=dict)
+
+    _VALID_TYPES: frozenset = field(
+        default=frozenset({'sinusoidal', 'trapezoidal', 'polynomial', 'hold', 'ramp'}),
+        init=False, repr=False, compare=False
+    )
+
+    def __post_init__(self):
+        if self.duration <= 0:
+            raise ValueError(f"Segment duration must be positive, got {self.duration}")
+        if self.motion_type not in self._VALID_TYPES:
+            raise ValueError(
+                f"Unknown motion_type '{self.motion_type}'. "
+                f"Valid types: {sorted(self._VALID_TYPES)}"
+            )
+
+
+@dataclass
+class AxisSchedule:
+    """
+    Ordered sequence of :class:`MotionSegment` objects for a single axis.
+
+    Parameters
+    ----------
+    segments : list[MotionSegment]
+        Segments played back in order.
+    initial_theta : float
+        Starting angle in radians (default 0).
+    initial_omega : float
+        Starting angular velocity in rad/s — informational only; the first
+        segment is responsible for matching this if velocity continuity
+        matters.
+    """
+
+    segments: List[MotionSegment]
+    initial_theta: float = 0.0
+    initial_omega: float = 0.0
+
+    @property
+    def total_duration(self) -> float:
+        """Total duration of all segments in seconds."""
+        return sum(seg.duration for seg in self.segments)
+
+
+@dataclass
+class MotionSchedule:
+    """
+    Complete motion schedule for all three axes.
+
+    Analogous to a SPICE kernel set: each axis carries an ordered list of
+    :class:`MotionSegment` objects that play back over the same absolute
+    time axis.  Position continuity is enforced automatically at every
+    segment boundary.  All three axes must have the same total duration
+    (add ``'hold'`` segments to pad shorter axes).
+
+    Parameters
+    ----------
+    axis1, axis2, axis3 : AxisSchedule
+        Per-axis schedules.
+    dt : float
+        Simulation time step in seconds (default 0.001).
+
+    Examples
+    --------
+    Axis 1: 4 s sinusoidal then 6 s trapezoidal; axes 2 & 3 hold::
+
+        import numpy as np
+        from inputs.motion_profiles import (
+            MotionSegment, AxisSchedule, MotionSchedule, build_motion_profile
+        )
+
+        axis1 = AxisSchedule(segments=[
+            MotionSegment(4.0, 'sinusoidal', {'amplitude': 0.5, 'frequency': 0.5}),
+            MotionSegment(6.0, 'trapezoidal', {
+                'total_angle': np.deg2rad(90),
+                'max_velocity': 1.0,
+                'acceleration': 0.5,
+            }),
+        ])
+        still = AxisSchedule(segments=[MotionSegment(10.0, 'hold')])
+        schedule = MotionSchedule(axis1=axis1, axis2=still, axis3=still)
+        profile  = build_motion_profile(schedule)
+    """
+
+    axis1: AxisSchedule
+    axis2: AxisSchedule
+    axis3: AxisSchedule
+    dt: float = 0.001
+
+    def validate(self):
+        """Raise ``ValueError`` if the three axes have different total durations."""
+        d1 = self.axis1.total_duration
+        d2 = self.axis2.total_duration
+        d3 = self.axis3.total_duration
+        if not (np.isclose(d1, d2, rtol=1e-6) and np.isclose(d2, d3, rtol=1e-6)):
+            raise ValueError(
+                f"All axes must have the same total duration. "
+                f"Got axis1={d1:.6f}s, axis2={d2:.6f}s, axis3={d3:.6f}s. "
+                f"Pad shorter axes with a 'hold' segment."
+            )
+
+
+# ---------------------------------------------------------------------------
+# Original per-simulation dataclasses (unchanged)
+# ---------------------------------------------------------------------------
 
 @dataclass
 class AxisMotion:
@@ -420,4 +565,137 @@ def get_default_motion_profile(dt: float = 0.001, t_end: float = 10.0) -> Motion
         axis1_params=axis_params[0],
         axis2_params=axis_params[1],
         axis3_params=axis_params[2]
+    )
+
+
+# ---------------------------------------------------------------------------
+# Schedule-based profile builder (new dynamic input system)
+# ---------------------------------------------------------------------------
+
+def _build_axis_motion(
+    axis_schedule: AxisSchedule,
+    time_vector: np.ndarray,
+) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """
+    Evaluate an :class:`AxisSchedule` over *time_vector*, stitching
+    segments sequentially with automatic position continuity.
+
+    Returns
+    -------
+    theta, omega, alpha : np.ndarray
+        Angular position (rad), velocity (rad/s), acceleration (rad/s²).
+    """
+    theta_out = np.zeros(len(time_vector), dtype=float)
+    omega_out = np.zeros(len(time_vector), dtype=float)
+    alpha_out = np.zeros(len(time_vector), dtype=float)
+
+    # Cumulative start times for each segment
+    seg_t0 = np.concatenate([[0.0], np.cumsum([s.duration for s in axis_schedule.segments])])
+
+    # Map each boundary time to the nearest index in time_vector
+    seg_i0 = [int(np.searchsorted(time_vector, t, side='left')) for t in seg_t0]
+    seg_i0[-1] = len(time_vector)  # last boundary absorbs any rounding tail
+
+    theta_offset = axis_schedule.initial_theta
+
+    for k, seg in enumerate(axis_schedule.segments):
+        i_start = seg_i0[k]
+        i_end   = seg_i0[k + 1]
+
+        if i_end <= i_start:
+            continue  # segment falls entirely between two time points — skip
+
+        t_local = time_vector[i_start:i_end] - seg_t0[k]
+        p       = seg.params
+        mtype   = seg.motion_type
+
+        if mtype == 'hold':
+            theta_out[i_start:i_end] = theta_offset
+            # omega and alpha remain 0
+
+        elif mtype == 'ramp':
+            omega_val = float(p['omega'])
+            theta_out[i_start:i_end] = theta_offset + omega_val * t_local
+            omega_out[i_start:i_end] = omega_val
+            # alpha remains 0
+
+        elif mtype == 'sinusoidal':
+            th, om, al = generate_sinusoidal_motion(
+                amplitude=float(p['amplitude']),
+                frequency=float(p['frequency']),
+                time_vector=t_local,
+                phase=float(p.get('phase', 0.0)),
+            )
+            theta_out[i_start:i_end] = theta_offset + th
+            omega_out[i_start:i_end] = om
+            alpha_out[i_start:i_end] = al
+
+        elif mtype == 'trapezoidal':
+            th, om, al = generate_trapezoidal_motion(
+                total_angle=float(p['total_angle']),
+                max_velocity=float(p['max_velocity']),
+                acceleration=float(p['acceleration']),
+                time_vector=t_local,
+            )
+            theta_out[i_start:i_end] = theta_offset + th
+            omega_out[i_start:i_end] = om
+            alpha_out[i_start:i_end] = al
+
+        elif mtype == 'polynomial':
+            th, om, al = generate_polynomial_motion(
+                waypoints=p['waypoints'],
+                time_vector=t_local,
+                boundary_conditions=p.get('boundary_conditions'),
+            )
+            theta_out[i_start:i_end] = theta_offset + th
+            omega_out[i_start:i_end] = om
+            alpha_out[i_start:i_end] = al
+
+        # Inherit the actual last computed position for the next segment
+        theta_offset = float(theta_out[i_end - 1])
+
+    return theta_out, omega_out, alpha_out
+
+
+def build_motion_profile(schedule: MotionSchedule) -> MotionProfile:
+    """
+    Compile a :class:`MotionSchedule` into a :class:`MotionProfile` ready
+    for use with :class:`~simulation.simulator.Simulator`.
+
+    Position continuity is enforced at every segment boundary — each
+    segment begins at the angular position where the previous one ended.
+    Velocity continuity is the caller's responsibility.
+
+    Parameters
+    ----------
+    schedule : MotionSchedule
+        Fully specified motion schedule for all three axes.
+
+    Returns
+    -------
+    MotionProfile
+        Covers ``[0, total_duration]`` at *schedule.dt* resolution.
+
+    Raises
+    ------
+    ValueError
+        If the three axes have different total durations, or any segment
+        contains invalid parameters.
+    """
+    schedule.validate()
+
+    total_duration = schedule.axis1.total_duration
+    # arange gives a uniform grid; the + 0.5*dt tail ensures the endpoint
+    # is included without risk of an accidental extra step.
+    time_vector = np.arange(0.0, total_duration + schedule.dt * 0.5, schedule.dt)
+
+    theta1, omega1, alpha1 = _build_axis_motion(schedule.axis1, time_vector)
+    theta2, omega2, alpha2 = _build_axis_motion(schedule.axis2, time_vector)
+    theta3, omega3, alpha3 = _build_axis_motion(schedule.axis3, time_vector)
+
+    return MotionProfile(
+        time=time_vector,
+        axis1=AxisMotion(time=time_vector, theta=theta1, omega=omega1, alpha=alpha1),
+        axis2=AxisMotion(time=time_vector, theta=theta2, omega=omega2, alpha=alpha2),
+        axis3=AxisMotion(time=time_vector, theta=theta3, omega=omega3, alpha=alpha3),
     )

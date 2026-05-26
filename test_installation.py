@@ -19,7 +19,7 @@ def test_imports():
     
     try:
         # Core modules
-        from config.default_parameters import SystemParameters, create_default_system_parameters
+        from config.parameters import SystemParameters, create_default_system_parameters
         from inputs.motion_profiles import MotionProfile, generate_sinusoidal_motion
         from core.transformations import rotation_matrix
         from core.rigid_body import RigidBody

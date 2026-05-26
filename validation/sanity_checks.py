@@ -17,7 +17,7 @@ from dataclasses import dataclass, field
 import warnings
 
 from simulation.simulator import SimulationResults
-from config.default_parameters import SystemParameters
+from config.parameters import SystemParameters
 
 
 @dataclass
