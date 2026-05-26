@@ -462,22 +462,14 @@ def generate_design_recommendations(
             "is high. Verify simulation settings and timestep size."
         )
     
-    # Bearing recommendations
-    for joint_summary in joint_summaries:
-        if joint_summary.bearing_loads:
-            bearing_load = joint_summary.bearing_loads
-
-            if bearing_load.life_hours < 8760:  # Less than 1 year
-                bearing_recommendations.append(
-                    f"{joint_summary.joint_name}: Bearing life ({bearing_load.life_hours:.0f} hrs) "
-                    f"is low. Consider larger bearing: {bearing_load.recommended_size}"
-                )
-
-            if bearing_load.static_load > 0 and bearing_load.dynamic_load / bearing_load.static_load > 0.5:
-                bearing_recommendations.append(
-                    f"{joint_summary.joint_name}: High dynamic/static load ratio. "
-                    "Consider fatigue-resistant bearing design."
-                )
+    # Bearing recommendations — disabled; re-enable when bearing selection is ready
+    # for joint_summary in joint_summaries:
+    #     if joint_summary.bearing_loads:
+    #         bearing_load = joint_summary.bearing_loads
+    #         if bearing_load.life_hours < 8760:
+    #             bearing_recommendations.append(...)
+    #         if bearing_load.static_load > 0 and bearing_load.dynamic_load / bearing_load.static_load > 0.5:
+    #             bearing_recommendations.append(...)
     
     # Drive recommendations  
     for joint_summary in joint_summaries:
@@ -764,11 +756,17 @@ def generate_text_report(report: ComprehensiveReport) -> str:
         bl = js.bearing_loads
         if bl:
             lines.append("  Bearing loads (ISO 281):")
-            row("  Dynamic load (RMS equivalent)",  f"{bl.dynamic_load:>12.1f}",  "N")
-            row("  Static load (peak combined)",    f"{bl.static_load:>12.1f}",  "N")
+            lines.append("    Radial:")
+            row("    Peak radial load",             f"{bl.peak_radial:>12.1f}",  "N")
+            row("    RMS radial load",              f"{bl.rms_radial:>12.1f}",  "N")
+            lines.append("    Axial:")
+            row("    Peak axial load",              f"{bl.peak_axial:>12.1f}",  "N")
+            row("    RMS axial load",               f"{bl.rms_axial:>12.1f}",  "N")
+            lines.append("    Combined:")
+            row("    Dynamic load (RMS equivalent)", f"{bl.dynamic_load:>12.1f}",  "N")
+            row("    Static load (peak combined)",   f"{bl.static_load:>12.1f}",  "N")
             life_str = f"{bl.life_hours:>12.0f}" if bl.life_hours != float('inf') else "         ∞   "
-            row("  L10 bearing life",               life_str,  "hours")
-            row("  Recommended bore (min)",         f"{bl.recommended_size:>12}",  "")
+            row("    L10 bearing life",              life_str,  "hours")
 
         # --- Drive ---
         dl = js.drive_loads
