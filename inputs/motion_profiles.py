@@ -580,6 +580,13 @@ def _build_axis_motion(
     Evaluate an :class:`AxisSchedule` over *time_vector*, stitching
     segments sequentially with automatic position continuity.
 
+    Each segment's ``target`` param controls which kinematic quantity the
+    waveform defines (default ``'position'``):
+
+    * ``'position'``             — waveform = θ(t); ω and α are derivatives.
+    * ``'angular_velocity'``     — waveform = ω(t); θ integrated, α derived.
+    * ``'angular_acceleration'`` — waveform = α(t); ω and θ integrated.
+
     Returns
     -------
     theta, omega, alpha : np.ndarray
@@ -597,6 +604,7 @@ def _build_axis_motion(
     seg_i0[-1] = len(time_vector)  # last boundary absorbs any rounding tail
 
     theta_offset = axis_schedule.initial_theta
+    omega_offset = axis_schedule.initial_omega
 
     for k, seg in enumerate(axis_schedule.segments):
         i_start = seg_i0[k]
@@ -608,51 +616,88 @@ def _build_axis_motion(
         t_local = time_vector[i_start:i_end] - seg_t0[k]
         p       = seg.params
         mtype   = seg.motion_type
+        target  = p.get('target', 'position')  # 'position' | 'angular_velocity' | 'angular_acceleration'
+        dt_seg  = float(t_local[1] - t_local[0]) if len(t_local) > 1 else 0.001
 
+        # --- compute raw waveform (always as if it were a position profile) ---
         if mtype == 'hold':
-            theta_out[i_start:i_end] = theta_offset
-            # omega and alpha remain 0
+            raw_th = np.zeros(len(t_local))
+            raw_om = np.zeros(len(t_local))
+            raw_al = np.zeros(len(t_local))
 
         elif mtype == 'ramp':
             omega_val = float(p['omega'])
-            theta_out[i_start:i_end] = theta_offset + omega_val * t_local
-            omega_out[i_start:i_end] = omega_val
-            # alpha remains 0
+            raw_th = omega_val * t_local
+            raw_om = np.full(len(t_local), omega_val)
+            raw_al = np.zeros(len(t_local))
 
         elif mtype == 'sinusoidal':
-            th, om, al = generate_sinusoidal_motion(
+            raw_th, raw_om, raw_al = generate_sinusoidal_motion(
                 amplitude=float(p['amplitude']),
                 frequency=float(p['frequency']),
                 time_vector=t_local,
                 phase=float(p.get('phase', 0.0)),
             )
-            theta_out[i_start:i_end] = theta_offset + th
-            omega_out[i_start:i_end] = om
-            alpha_out[i_start:i_end] = al
 
         elif mtype == 'trapezoidal':
-            th, om, al = generate_trapezoidal_motion(
+            raw_th, raw_om, raw_al = generate_trapezoidal_motion(
                 total_angle=float(p['total_angle']),
                 max_velocity=float(p['max_velocity']),
                 acceleration=float(p['acceleration']),
                 time_vector=t_local,
             )
-            theta_out[i_start:i_end] = theta_offset + th
-            omega_out[i_start:i_end] = om
-            alpha_out[i_start:i_end] = al
 
         elif mtype == 'polynomial':
-            th, om, al = generate_polynomial_motion(
+            raw_th, raw_om, raw_al = generate_polynomial_motion(
                 waypoints=p['waypoints'],
                 time_vector=t_local,
                 boundary_conditions=p.get('boundary_conditions'),
             )
+
+        else:
+            raise ValueError(f"Unknown motion type: {mtype!r}")
+
+        # --- apply target transformation -----------------------------------
+        def _integrate(signal: np.ndarray, offset: float) -> np.ndarray:
+            """Forward-Euler cumulative integration starting at *offset*."""
+            result = np.empty(len(signal))
+            result[0] = offset
+            if len(signal) > 1:
+                result[1:] = offset + np.cumsum(signal[:-1] * dt_seg)
+            return result
+
+        if target == 'position':
+            theta_out[i_start:i_end] = theta_offset + raw_th
+            omega_out[i_start:i_end] = raw_om
+            alpha_out[i_start:i_end] = raw_al
+
+        elif target == 'angular_velocity':
+            # raw waveform defines ω; α = dω/dt; θ = ∫ω dt
+            om = raw_th                          # waveform → ω
+            al = raw_om                          # derivative of waveform → α
+            th = _integrate(om, 0.0)             # integrate ω → relative θ
             theta_out[i_start:i_end] = theta_offset + th
             omega_out[i_start:i_end] = om
             alpha_out[i_start:i_end] = al
 
-        # Inherit the actual last computed position for the next segment
+        elif target == 'angular_acceleration':
+            # raw waveform defines α; ω = ∫α dt; θ = ∫ω dt
+            al = raw_th                          # waveform → α
+            om = _integrate(al, omega_offset)    # integrate α → ω
+            th = _integrate(om, 0.0)             # integrate ω → relative θ
+            theta_out[i_start:i_end] = theta_offset + th
+            omega_out[i_start:i_end] = om
+            alpha_out[i_start:i_end] = al
+
+        else:
+            raise ValueError(
+                f"Unknown target {target!r}. "
+                "Use 'position', 'angular_velocity', or 'angular_acceleration'."
+            )
+
+        # Update continuity offsets for the next segment
         theta_offset = float(theta_out[i_end - 1])
+        omega_offset = float(omega_out[i_end - 1])
 
     return theta_out, omega_out, alpha_out
 

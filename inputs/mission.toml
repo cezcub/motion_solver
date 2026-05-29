@@ -95,6 +95,11 @@ omega = [0.0, 0.0, 0.0]   # rad/s [axis1, axis2, axis3]
 #                 omega_start, omega_end, alpha_start, alpha_end  (rad/s or rad/s², optional)
 #   hold          (no extra fields)
 #   ramp          omega (rad/s)
+#
+# Optional for all types:
+#   target = "position"             (default) waveform defines θ(t); ω and α are derivatives
+#   target = "angular_velocity"               waveform defines ω(t); θ is integrated, α derived
+#   target = "angular_acceleration"           waveform defines α(t); ω and θ are integrated
 # ─────────────────────────────────────────────────────────────────────────────
 
 # Axis 1 — sinusoidal sweep then trapezoidal slew
@@ -113,11 +118,13 @@ total_angle  = 1.5708   # rad  (≈ 90°)
 max_velocity = 0.5      # rad/s
 acceleration = 0.2      # rad/s²
 
-# Axis 2
+# Axis 2 — sinusoidal velocity command (target = "angular_velocity")
+# amplitude is now peak ω, not peak θ
 [[schedule.axis2]]
 duration  = 10.0
 type      = "sinusoidal"
-amplitude = 0.2     # rad   → peak alpha ≈ 0.079 rad/s² ✓
+target    = "angular_velocity"
+amplitude = 0.2     # rad/s  (peak ω; α_peak = amplitude × 2πf ≈ 0.126 rad/s² ✓)
 frequency = 0.10    # Hz
 phase     = 0.7854  # rad  (≈ 45°)
 
