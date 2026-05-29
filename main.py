@@ -49,7 +49,7 @@ from validation.sanity_checks import run_all_validation_checks
 from analysis.sensitivity import run_sensitivity_analysis, create_standard_parameter_variations
 
 # Output imports
-from outputs.plots import generate_all_plots
+from outputs.plots import generate_all_plots, generate_all_plots_interactive, export_simulation_csv
 from outputs.reports import generate_comprehensive_report, save_report_to_file
 
 
@@ -558,19 +558,32 @@ def generate_outputs(
     
     print(f"  - Reports saved to: {output_dirs['reports']}")
     
+    # Export raw time-series data to CSV (always runs)
+    print("  - Exporting CSV data")
+    export_simulation_csv(simulation_results, output_dirs['data'])
+    print(f"  - CSV files saved to: {output_dirs['data']}")
+
     # Generate plots
     if generate_plots:
+        # Try interactive Plotly plots first; fall back to static matplotlib
         try:
-            print("  - Generating plots")
-            generate_all_plots(simulation_results, output_dirs['plots'])
-            print(f"  - Plots saved to: {output_dirs['plots']}")
-            
+            print("  - Generating interactive plots (Plotly)")
+            generate_all_plots_interactive(simulation_results, output_dirs['plots'])
+            print(f"  - Interactive plots saved to: {output_dirs['plots']}")
+
         except ImportError:
-            print("  - Matplotlib not available. Skipping plot generation.")
-            print("  - Install matplotlib to enable plots: pip install matplotlib")
-        
+            print("  - Plotly not available; falling back to matplotlib.")
+            print("  - For interactive plots: pip install plotly")
+            try:
+                generate_all_plots(simulation_results, output_dirs['plots'])
+                print(f"  - Static plots saved to: {output_dirs['plots']}")
+            except ImportError:
+                print("  - Matplotlib also not available. Skipping plot generation.")
+            except Exception as e:
+                print(f"  - Plot generation failed: {str(e)}")
+
         except Exception as e:
-            print(f"  - Plot generation failed: {str(e)}")
+            print(f"  - Interactive plot generation failed: {str(e)}")
             print("  - Continuing without plots...")
     
     # Save raw data (optional)

@@ -524,6 +524,174 @@ def plot_sensitivity_results(
     
 
 
+def export_simulation_csv(
+    simulation_results: SimulationResults,
+    output_dir: str = "./data/") -> None:
+    """
+    Export all simulation time-series data to CSV files.
+
+    Files written
+    -------------
+    motion_profile.csv          — time, theta/omega/alpha for each axis
+    {joint_name}_loads.csv      — time, Fx/Fy/Fz/|F|, Mx/My/Mz/|M|
+    energy.csv                  — time, KE, PE, ME
+    """
+    import os, csv
+    os.makedirs(output_dir, exist_ok=True)
+
+    time = simulation_results.time
+    mp   = simulation_results.motion_profile.to_dict()
+
+    # ── motion profile ────────────────────────────────────────────────────────
+    with open(os.path.join(output_dir, 'motion_profile.csv'), 'w', newline='') as f:
+        w = csv.writer(f)
+        w.writerow([
+            'time_s',
+            'theta1_rad', 'theta2_rad', 'theta3_rad',
+            'omega1_rad_s', 'omega2_rad_s', 'omega3_rad_s',
+            'alpha1_rad_s2', 'alpha2_rad_s2', 'alpha3_rad_s2',
+        ])
+        for i in range(len(mp['time'])):
+            w.writerow([
+                mp['time'][i],
+                mp['theta']['axis1'][i], mp['theta']['axis2'][i], mp['theta']['axis3'][i],
+                mp['omega']['axis1'][i], mp['omega']['axis2'][i], mp['omega']['axis3'][i],
+                mp['alpha']['axis1'][i], mp['alpha']['axis2'][i], mp['alpha']['axis3'][i],
+            ])
+
+    # ── per-joint loads ───────────────────────────────────────────────────────
+    for joint_name, loads in simulation_results.joint_loads.items():
+        forces  = loads['force']    # (n, 3)
+        moments = loads['moment']   # (n, 3)
+        f_mag   = np.linalg.norm(forces,  axis=1)
+        m_mag   = np.linalg.norm(moments, axis=1)
+
+        with open(os.path.join(output_dir, f'{joint_name}_loads.csv'), 'w', newline='') as f:
+            w = csv.writer(f)
+            w.writerow(['time_s',
+                        'Fx_N', 'Fy_N', 'Fz_N', 'F_mag_N',
+                        'Mx_Nm', 'My_Nm', 'Mz_Nm', 'M_mag_Nm'])
+            for i in range(len(time)):
+                w.writerow([
+                    time[i],
+                    forces[i, 0], forces[i, 1], forces[i, 2], f_mag[i],
+                    moments[i, 0], moments[i, 1], moments[i, 2], m_mag[i],
+                ])
+
+    # ── energy ────────────────────────────────────────────────────────────────
+    if len(simulation_results.total_kinetic_energy) > 0:
+        ke = simulation_results.total_kinetic_energy
+        pe = simulation_results.total_potential_energy
+        me = simulation_results.total_mechanical_energy
+
+        with open(os.path.join(output_dir, 'energy.csv'), 'w', newline='') as f:
+            w = csv.writer(f)
+            w.writerow(['time_s', 'kinetic_J', 'potential_J', 'mechanical_J'])
+            for i in range(len(time)):
+                w.writerow([time[i], ke[i], pe[i], me[i]])
+
+
+def generate_all_plots_interactive(
+    simulation_results: SimulationResults,
+    output_dir: str = "./plots/") -> None:
+    """
+    Generate interactive HTML plots using Plotly.
+
+    Each plot is a self-contained HTML file — open in any browser.
+    Supports zoom, pan, hover tooltips, and trace toggling.
+
+    Files written
+    -------------
+    motion_profile.html         — θ / ω / α vs time for all three axes
+    {joint_name}_loads.html     — force & moment components + resultants
+    energy.html                 — KE / PE / ME vs time
+    """
+    try:
+        import plotly.graph_objects as go
+        from plotly.subplots import make_subplots
+    except ImportError:
+        raise ImportError(
+            "Plotly is required for interactive plots. "
+            "Install with:  pip install plotly"
+        )
+
+    import os
+    os.makedirs(output_dir, exist_ok=True)
+
+    time = simulation_results.time
+    mp   = simulation_results.motion_profile.to_dict()
+
+    colors = ['#1f77b4', '#ff7f0e', '#2ca02c']   # blue, orange, green
+
+    # ── motion profile ────────────────────────────────────────────────────────
+    fig = make_subplots(
+        rows=3, cols=1, shared_xaxes=True,
+        subplot_titles=('Angular Position [rad]',
+                        'Angular Velocity [rad/s]',
+                        'Angular Acceleration [rad/s²]'),
+        vertical_spacing=0.08,
+    )
+    for ax_name, label, color in zip(
+            ['axis1', 'axis2', 'axis3'],
+            ['Axis 1', 'Axis 2', 'Axis 3'],
+            colors):
+        t = mp['time']
+        fig.add_trace(go.Scatter(x=t, y=mp['theta'][ax_name], name=f'{label} θ',
+                                 line=dict(color=color)), row=1, col=1)
+        fig.add_trace(go.Scatter(x=t, y=mp['omega'][ax_name], name=f'{label} ω',
+                                 line=dict(color=color), showlegend=False), row=2, col=1)
+        fig.add_trace(go.Scatter(x=t, y=mp['alpha'][ax_name], name=f'{label} α',
+                                 line=dict(color=color), showlegend=False), row=3, col=1)
+    fig.update_xaxes(title_text='Time [s]', row=3, col=1)
+    fig.update_layout(title='Motion Profile', height=750, hovermode='x unified')
+    fig.write_html(os.path.join(output_dir, 'motion_profile.html'))
+
+    # ── per-joint loads ───────────────────────────────────────────────────────
+    for joint_name, loads in simulation_results.joint_loads.items():
+        forces  = loads['force']
+        moments = loads['moment']
+        f_mag   = np.linalg.norm(forces,  axis=1)
+        m_mag   = np.linalg.norm(moments, axis=1)
+
+        fig = make_subplots(
+            rows=3, cols=1, shared_xaxes=True,
+            subplot_titles=(f'{joint_name} — Force Components [N]',
+                            f'{joint_name} — Moment Components [N·m]',
+                            'Resultant Magnitudes'),
+            vertical_spacing=0.08,
+        )
+        for j, (comp, color) in enumerate(zip(['X', 'Y', 'Z'], colors)):
+            fig.add_trace(go.Scatter(x=time, y=forces[:, j],
+                                     name=f'F{comp}', line=dict(color=color)),
+                          row=1, col=1)
+            fig.add_trace(go.Scatter(x=time, y=moments[:, j],
+                                     name=f'M{comp}', line=dict(color=color, dash='dash')),
+                          row=2, col=1)
+        fig.add_trace(go.Scatter(x=time, y=f_mag,
+                                 name='|F| [N]', line=dict(color='black', width=2)),
+                      row=3, col=1)
+        fig.add_trace(go.Scatter(x=time, y=m_mag,
+                                 name='|M| [N·m]', line=dict(color='gray', width=2, dash='dash')),
+                      row=3, col=1)
+        fig.update_xaxes(title_text='Time [s]', row=3, col=1)
+        fig.update_layout(title=f'{joint_name} Loads', height=750, hovermode='x unified')
+        fig.write_html(os.path.join(output_dir, f'{joint_name}_loads.html'))
+
+    # ── energy ────────────────────────────────────────────────────────────────
+    if len(simulation_results.total_kinetic_energy) > 0:
+        fig = go.Figure()
+        fig.add_trace(go.Scatter(x=time, y=simulation_results.total_kinetic_energy,
+                                 name='Kinetic Energy', line=dict(color='red')))
+        fig.add_trace(go.Scatter(x=time, y=simulation_results.total_potential_energy,
+                                 name='Potential Energy', line=dict(color='blue')))
+        fig.add_trace(go.Scatter(x=time, y=simulation_results.total_mechanical_energy,
+                                 name='Mechanical Energy', line=dict(color='black', width=2)))
+        fig.update_xaxes(title_text='Time [s]')
+        fig.update_yaxes(title_text='Energy [J]')
+        fig.update_layout(title='System Energy', height=500, hovermode='x unified')
+        fig.write_html(os.path.join(output_dir, 'energy.html'))
+
+
 def generate_all_plots(
     simulation_results: SimulationResults,
     output_dir: str = "./plots/") -> None:
